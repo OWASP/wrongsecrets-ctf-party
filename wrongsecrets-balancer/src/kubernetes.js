@@ -2700,14 +2700,18 @@ const changePasscodeHashForTeam = async (teamname, passcodeHash) => {
     },
   };
 
-  return k8sAppsApi.patchNamespacedDeployment(
-    {
-      name: `t-${teamname}-wrongsecrets`,
-      namespace: `t-${teamname}`,
-      body: deploymentPatch,
-    },
-    jsonMergePatchOptions
-  );
+  return k8sAppsApi
+    .patchNamespacedDeployment(
+      {
+        name: `t-${teamname}-wrongsecrets`,
+        namespace: `t-${teamname}`,
+        body: deploymentPatch,
+      },
+      jsonMergePatchOptions
+    )
+    .catch((error) => {
+      throw new Error(getErrorMessage(error, 'Failed to update passcode hash'), { cause: error });
+    });
 };
 
 const deleteNamespaceForTeam = async (team) => {

@@ -918,4 +918,40 @@ describe('Cloud team provisioning (AWS, Azure, GCP)', () => {
       expect(getJuiceShopInstanceForTeamname).toHaveBeenCalledWith('newteam');
     });
   });
+
+  describe('resetPasscode error handling', () => {
+    test('returns 404 when Kubernetes API rejects with statusCode 404', async () => {
+      const notFoundError = Object.assign(new Error('Not Found'), { statusCode: 404 });
+      changePasscodeHashForTeam.mockRejectedValueOnce(notFoundError);
+
+      await request(app)
+        .post('/balancer/teams/reset-passcode')
+        .set('Cookie', [`${get('cookieParser.cookieName')}=t-team42`])
+        .send()
+        .expect(404, { message: 'No instance to reset the passcode for.' });
+    });
+
+    test('returns 404 when error wraps a 404 cause', async () => {
+      const wrappedError = new Error('Deployment missing', {
+        cause: { code: 404 },
+      });
+      changePasscodeHashForTeam.mockRejectedValueOnce(wrappedError);
+
+      await request(app)
+        .post('/balancer/teams/reset-passcode')
+        .set('Cookie', [`${get('cookieParser.cookieName')}=t-team42`])
+        .send()
+        .expect(404, { message: 'No instance to reset the passcode for.' });
+    });
+
+    test('returns 500 on unexpected Kubernetes API failures', async () => {
+      changePasscodeHashForTeam.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+      await request(app)
+        .post('/balancer/teams/reset-passcode')
+        .set('Cookie', [`${get('cookieParser.cookieName')}=t-team42`])
+        .send()
+        .expect(500, { message: 'Unknown error while resetting passcode.' });
+    });
+  });
 });
