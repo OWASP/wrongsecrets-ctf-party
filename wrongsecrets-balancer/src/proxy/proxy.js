@@ -63,6 +63,49 @@ function getSubmittedChallengeKey(req) {
   return challengeMatch ? `challenge${challengeMatch[1]}` : undefined;
 }
 
+function logProxyError(error, req) {
+  const method = req?.method ? req.method.toUpperCase() : 'WS';
+  const requestPath = req?.path || req?.url || '/';
+  logger.warn(`Proxy fail '${error?.code || 'UNKNOWN'}' for: ${method} ${requestPath}`);
+
+  if (error?.code !== 'ENOTFOUND' && error?.code !== 'EHOSTUNREACH') {
+    logger.error(error?.message || error);
+  } else {
+    logger.debug(error.message);
+  }
+}
+
+proxy.on('error', (error, req, resOrSocket) => {
+  logProxyError(error, req);
+
+  if (!resOrSocket) {
+    return;
+  }
+
+  if (typeof resOrSocket.status === 'function') {
+    if (!resOrSocket.headersSent) {
+      resOrSocket.status(502).json({ message: 'Bad Gateway' });
+    } else if (!resOrSocket.writableEnded && typeof resOrSocket.end === 'function') {
+      resOrSocket.end();
+    }
+    return;
+  }
+
+  if (typeof resOrSocket.writeHead === 'function') {
+    if (!resOrSocket.headersSent) {
+      resOrSocket.writeHead(502, { 'Content-Type': 'text/plain' });
+      resOrSocket.end('Bad Gateway');
+    } else if (!resOrSocket.writableEnded && typeof resOrSocket.end === 'function') {
+      resOrSocket.end();
+    }
+    return;
+  }
+
+  if (typeof resOrSocket.destroy === 'function') {
+    resOrSocket.destroy();
+  }
+});
+
 proxy.on('proxyReq', (proxyReq, req) => {
   if (getSubmittedChallengeKey(req)) {
     proxyReq.setHeader('accept-encoding', 'identity');
@@ -384,12 +427,11 @@ function proxyTrafficToJuiceShop(req, res) {
   }
 
   proxy.web(req, res, target, (error) => {
-    logger.warn(`Proxy fail '${error.code}' for: ${req.method.toLocaleUpperCase()} ${req.path}`);
-
-    if (error.code !== 'ENOTFOUND' && error.code !== 'EHOSTUNREACH') {
-      logger.error(error.message);
-    } else {
-      logger.debug(error.message);
+    logProxyError(error, req);
+    if (!res.headersSent) {
+      res.status(502).json({ message: 'Bad Gateway' });
+    } else if (!res.writableEnded) {
+      res.end();
     }
   });
 }
