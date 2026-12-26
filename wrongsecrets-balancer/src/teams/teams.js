@@ -259,7 +259,10 @@ async function checkIfMaxJuiceShopInstancesIsReached(req, res, next) {
   try {
     const response = await getJuiceShopInstances();
 
-    const instances = response.items;
+    const rawItems = response?.items || response?.body?.items || [];
+    const instances = rawItems.filter(
+      (item) => !item?.metadata?.labels?.app || item.metadata.labels.app === 'wrongsecrets'
+    );
 
     logger.info(`Reached ${instances.length}/${maxInstances} instances`);
     if (instances.length >= maxInstances) {
