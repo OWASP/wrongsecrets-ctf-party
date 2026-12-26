@@ -525,3 +525,54 @@ describe('connectionCache eviction and bounded lifecycle', () => {
     expect(deleteChallenge74SecretForTeam).toHaveBeenCalledWith('team-c74-secret');
   });
 });
+
+describe('proxy error handling', () => {
+  test('proxy.on("error") sends 502 for HTTP response when headers have not been sent', () => {
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      end: jest.fn(),
+    };
+    const err = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+
+    __mockProxy.emit('error', err, { method: 'GET', path: '/api/challenges' }, res);
+
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Bad Gateway' });
+  });
+
+  test('proxy.on("error") destroys raw socket on WebSocket upgrade failure', () => {
+    const server = new EventEmitter();
+    attachUpgradeHandler(server);
+
+    const socket = { destroy: jest.fn() };
+    const req = {
+      url: '/websockets',
+      headers: { cookie: 'balancer=t-team42' },
+    };
+
+    server.emit('upgrade', req, socket, Buffer.alloc(0));
+    expect(__mockProxy.ws).toHaveBeenCalledTimes(1);
+
+    const err = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+    __mockProxy.emit('error', err, req, socket);
+
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test('proxy.web error callback returns 502 Bad Gateway instead of hanging', async () => {
+    clearConnectionCache();
+    getJuiceShopInstanceForTeamname.mockResolvedValueOnce({ readyReplicas: 1 });
+    __mockProxy.web.mockImplementationOnce((req, res, target, cb) => {
+      cb(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+    });
+
+    await request(app)
+      .get('/rest/admin/application-version')
+      .set('Cookie', ['balancer=t-team42'])
+      .send()
+      .expect(502, { message: 'Bad Gateway' });
+  });
+});
