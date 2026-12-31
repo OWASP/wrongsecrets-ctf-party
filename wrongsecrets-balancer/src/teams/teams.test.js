@@ -917,5 +917,33 @@ describe('Cloud team provisioning (AWS, Azure, GCP)', () => {
       expect(res.body.message).toBe('Created Instance');
       expect(getJuiceShopInstanceForTeamname).toHaveBeenCalledWith('newteam');
     });
+
+    test('counts only wrongsecrets deployments toward maxJuiceShopInstances limit', async () => {
+      getJuiceShopInstanceForTeamname.mockResolvedValueOnce(undefined);
+      createNameSpaceForTeam.mockResolvedValueOnce({});
+      createK8sDeploymentForTeam.mockResolvedValueOnce({});
+
+      const makeDeployment = (appLabel, index) => ({
+        metadata: { name: `dep-${appLabel}-${index}`, labels: { app: appLabel } },
+      });
+      // 40 wrongsecrets + 40 virtualdesktop + 40 secret-challenge-53 = 120 total deployments,
+      // which is below the maxJuiceShopInstances cap of 100 teams.
+      const deployments = [];
+      for (let i = 0; i < 40; i += 1) {
+        deployments.push(
+          makeDeployment('wrongsecrets', i),
+          makeDeployment('virtualdesktop', i),
+          makeDeployment('secret-challenge-53', i)
+        );
+      }
+      getJuiceShopInstances.mockResolvedValueOnce({ items: deployments });
+
+      const res = await request(app)
+        .post('/balancer/teams/team40/join')
+        .send({ hmacvalue: validHmacFor('team40') })
+        .expect(200);
+
+      expect(res.body.message).toBe('Created Instance');
+    });
   });
 });

@@ -5,6 +5,7 @@ jest.mock('@kubernetes/client-node', () => {
   const mockCreateSecret = jest.fn().mockResolvedValue({});
   const mockDeleteSecret = jest.fn().mockResolvedValue({});
   const mockCreateConfigMap = jest.fn().mockResolvedValue({});
+  const mockListDeploymentForAllNamespaces = jest.fn().mockResolvedValue({ items: [] });
   return {
     KubeConfig: jest.fn().mockImplementation(() => ({
       loadFromCluster: jest.fn(),
@@ -16,6 +17,7 @@ jest.mock('@kubernetes/client-node', () => {
         createNamespacedSecret: mockCreateSecret,
         deleteNamespacedSecret: mockDeleteSecret,
         createNamespacedConfigMap: mockCreateConfigMap,
+        listDeploymentForAllNamespaces: mockListDeploymentForAllNamespaces,
       }),
     })),
     AppsV1Api: jest.fn(),
@@ -516,5 +518,42 @@ describe('Kubernetes API error handling and null safety', () => {
   test('checkSealedSecretsController returns false safely when deployment is not ready or null', async () => {
     const status = await checkSealedSecretsController();
     expect(typeof status).toBe('boolean');
+  });
+
+  test('getJuiceShopInstances paginates through all pages using _continue tokens', async () => {
+    const { getJuiceShopInstances } = require('./kubernetes');
+    const k8s = require('@kubernetes/client-node');
+    const { listDeploymentForAllNamespaces } = new k8s.KubeConfig().makeApiClient();
+    const previousEnv = process.env.K8S_ENV;
+    delete process.env.K8S_ENV;
+
+    listDeploymentForAllNamespaces
+      .mockResolvedValueOnce({
+        items: [{ metadata: { name: 'dep-1' } }],
+        metadata: { _continue: 'page-2-token' },
+      })
+      .mockResolvedValueOnce({
+        items: [{ metadata: { name: 'dep-2' } }],
+        metadata: {},
+      });
+
+    try {
+      const result = await getJuiceShopInstances();
+      expect(listDeploymentForAllNamespaces).toHaveBeenCalledTimes(2);
+      expect(listDeploymentForAllNamespaces).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ _continue: undefined, limit: 200 })
+      );
+      expect(listDeploymentForAllNamespaces).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ _continue: 'page-2-token', limit: 200 })
+      );
+      expect(result.items).toEqual([
+        { metadata: { name: 'dep-1' } },
+        { metadata: { name: 'dep-2' } },
+      ]);
+    } finally {
+      process.env.K8S_ENV = previousEnv;
+    }
   });
 });
