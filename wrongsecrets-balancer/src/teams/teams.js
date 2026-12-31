@@ -259,7 +259,10 @@ async function checkIfMaxJuiceShopInstancesIsReached(req, res, next) {
   try {
     const response = await getJuiceShopInstances();
 
-    const instances = response.items;
+    const rawItems = response?.items || response?.body?.items || [];
+    const instances = rawItems.filter(
+      (item) => !item?.metadata?.labels?.app || item.metadata.labels.app === 'wrongsecrets'
+    );
 
     logger.info(`Reached ${instances.length}/${maxInstances} instances`);
     if (instances.length >= maxInstances) {
@@ -703,14 +706,22 @@ async function resetPasscode(req, res) {
       passcode,
     });
   } catch (error) {
-    if (error.message === `deployments.apps "t-${team}-wrongsecrets" not found`) {
+    const isNotFound =
+      error?.statusCode === 404 ||
+      error?.code === 404 ||
+      error?.response?.statusCode === 404 ||
+      error?.cause?.statusCode === 404 ||
+      error?.cause?.code === 404 ||
+      error?.cause?.response?.statusCode === 404 ||
+      error?.message?.includes(`deployments.apps "t-${team}-wrongsecrets" not found`) ||
+      error?.message?.toLowerCase().includes('not found');
+
+    if (isNotFound) {
       logger.info(`Team ${team} doesn't have a wrongsecrets deployment yet`);
       return res.status(404).send({ message: 'No instance to reset the passcode for.' });
     }
     logger.error(
-      `Encountered unknown error while resetting passcode hash for deployment: ${JSON.stringify(
-        error
-      )}`
+      `Encountered unknown error while resetting passcode hash for deployment: ${error?.message || error}`
     );
     return res.status(500).send({ message: 'Unknown error while resetting passcode.' });
   }

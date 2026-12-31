@@ -917,5 +917,69 @@ describe('Cloud team provisioning (AWS, Azure, GCP)', () => {
       expect(res.body.message).toBe('Created Instance');
       expect(getJuiceShopInstanceForTeamname).toHaveBeenCalledWith('newteam');
     });
+
+    test('counts only wrongsecrets deployments toward maxJuiceShopInstances limit', async () => {
+      getJuiceShopInstanceForTeamname.mockResolvedValueOnce(undefined);
+      createNameSpaceForTeam.mockResolvedValueOnce({});
+      createK8sDeploymentForTeam.mockResolvedValueOnce({});
+
+      const makeDeployment = (appLabel, index) => ({
+        metadata: { name: `dep-${appLabel}-${index}`, labels: { app: appLabel } },
+      });
+      // 40 wrongsecrets + 40 virtualdesktop + 40 secret-challenge-53 = 120 total deployments,
+      // which is below the maxJuiceShopInstances cap of 100 teams.
+      const deployments = [];
+      for (let i = 0; i < 40; i += 1) {
+        deployments.push(
+          makeDeployment('wrongsecrets', i),
+          makeDeployment('virtualdesktop', i),
+          makeDeployment('secret-challenge-53', i)
+        );
+      }
+      getJuiceShopInstances.mockResolvedValueOnce({ items: deployments });
+
+      const res = await request(app)
+        .post('/balancer/teams/team40/join')
+        .send({ hmacvalue: validHmacFor('team40') })
+        .expect(200);
+
+      expect(res.body.message).toBe('Created Instance');
+    });
+  });
+
+  describe('resetPasscode error handling', () => {
+    test('returns 404 when Kubernetes API rejects with statusCode 404', async () => {
+      const notFoundError = Object.assign(new Error('Not Found'), { statusCode: 404 });
+      changePasscodeHashForTeam.mockRejectedValueOnce(notFoundError);
+
+      await request(app)
+        .post('/balancer/teams/reset-passcode')
+        .set('Cookie', [`${get('cookieParser.cookieName')}=t-team42`])
+        .send()
+        .expect(404, { message: 'No instance to reset the passcode for.' });
+    });
+
+    test('returns 404 when error wraps a 404 cause', async () => {
+      const wrappedError = new Error('Deployment missing', {
+        cause: { code: 404 },
+      });
+      changePasscodeHashForTeam.mockRejectedValueOnce(wrappedError);
+
+      await request(app)
+        .post('/balancer/teams/reset-passcode')
+        .set('Cookie', [`${get('cookieParser.cookieName')}=t-team42`])
+        .send()
+        .expect(404, { message: 'No instance to reset the passcode for.' });
+    });
+
+    test('returns 500 on unexpected Kubernetes API failures', async () => {
+      changePasscodeHashForTeam.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+      await request(app)
+        .post('/balancer/teams/reset-passcode')
+        .set('Cookie', [`${get('cookieParser.cookieName')}=t-team42`])
+        .send()
+        .expect(500, { message: 'Unknown error while resetting passcode.' });
+    });
   });
 });

@@ -2507,22 +2507,36 @@ const createDesktopServiceForTeam = async (teamname) => {
 //END DESKTOP AND SERVICES
 
 // Management functions
-const getJuiceShopInstances = () => {
+const getJuiceShopInstances = async () => {
   if (process.env.K8S_ENV === 'mock') {
-    return Promise.resolve({ items: [] });
+    return { items: [] };
   }
-  return k8sAppsApi
-    .listDeploymentForAllNamespaces({
-      allowWatchBookmarks: true,
-      _continue: undefined,
-      fieldSelector: undefined,
-      labelSelector: 'app in (wrongsecrets, virtualdesktop, secret-challenge-53)',
-      limit: 200,
-    })
-    .catch((error) => {
-      logger.info('error for getJuiceShopInstances: {}', error);
-      throw new Error(getErrorMessage(error, 'Failed to list deployments'));
-    });
+  const items = [];
+  let continueToken;
+
+  try {
+    do {
+      const response = await k8sAppsApi.listDeploymentForAllNamespaces({
+        allowWatchBookmarks: true,
+        _continue: continueToken,
+        fieldSelector: undefined,
+        labelSelector: 'app in (wrongsecrets, virtualdesktop, secret-challenge-53)',
+        limit: 200,
+      });
+      const pageItems = response?.items || response?.body?.items || [];
+      items.push(...pageItems);
+      continueToken =
+        response?.metadata?._continue ||
+        response?.metadata?.continue ||
+        response?.body?.metadata?._continue ||
+        response?.body?.metadata?.continue;
+    } while (continueToken);
+
+    return { items };
+  } catch (error) {
+    logger.info('error for getJuiceShopInstances: {}', error);
+    throw new Error(getErrorMessage(error, 'Failed to list deployments'), { cause: error });
+  }
 };
 
 const CHALLENGES_ANNOTATION = 'wrongsecrets-ctf-party/challenges';
@@ -2700,14 +2714,18 @@ const changePasscodeHashForTeam = async (teamname, passcodeHash) => {
     },
   };
 
-  return k8sAppsApi.patchNamespacedDeployment(
-    {
-      name: `t-${teamname}-wrongsecrets`,
-      namespace: `t-${teamname}`,
-      body: deploymentPatch,
-    },
-    jsonMergePatchOptions
-  );
+  return k8sAppsApi
+    .patchNamespacedDeployment(
+      {
+        name: `t-${teamname}-wrongsecrets`,
+        namespace: `t-${teamname}`,
+        body: deploymentPatch,
+      },
+      jsonMergePatchOptions
+    )
+    .catch((error) => {
+      throw new Error(getErrorMessage(error, 'Failed to update passcode hash'), { cause: error });
+    });
 };
 
 const deleteNamespaceForTeam = async (team) => {
