@@ -527,7 +527,16 @@ describe('connectionCache eviction and bounded lifecycle', () => {
 });
 
 describe('proxy error handling', () => {
-  test('proxy.on("error") sends 502 for HTTP response when headers have not been sent', () => {
+  test.each([
+    ['ECONNREFUSED', 503, 'Service Unavailable'],
+    ['ENOTFOUND', 503, 'Service Unavailable'],
+    ['EHOSTUNREACH', 503, 'Service Unavailable'],
+    ['ETIMEDOUT', 504, 'Gateway Timeout'],
+    ['ESOCKETTIMEDOUT', 504, 'Gateway Timeout'],
+    ['ECONNRESET', 502, 'Bad Gateway'],
+    ['EPIPE', 502, 'Bad Gateway'],
+    ['UNKNOWN_ERR', 500, 'Internal Server Error'],
+  ])('proxy.on("error") maps %s to HTTP %i (%s)', (code, expectedStatus, expectedMessage) => {
     const res = {
       headersSent: false,
       writableEnded: false,
@@ -535,12 +544,12 @@ describe('proxy error handling', () => {
       json: jest.fn(),
       end: jest.fn(),
     };
-    const err = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const err = Object.assign(new Error(`proxy error ${code}`), { code });
 
     __mockProxy.emit('error', err, { method: 'GET', path: '/api/challenges' }, res);
 
-    expect(res.status).toHaveBeenCalledWith(502);
-    expect(res.json).toHaveBeenCalledWith({ message: 'Bad Gateway' });
+    expect(res.status).toHaveBeenCalledWith(expectedStatus);
+    expect(res.json).toHaveBeenCalledWith({ message: expectedMessage });
   });
 
   test('proxy.on("error") destroys raw socket on WebSocket upgrade failure', () => {
@@ -549,8 +558,9 @@ describe('proxy error handling', () => {
 
     const socket = { destroy: jest.fn() };
     const req = {
+      method: 'GET',
       url: '/websockets',
-      headers: { cookie: 'balancer=t-team42' },
+      headers: { cookie: 'balancer=t-team42', upgrade: 'websocket' },
     };
 
     server.emit('upgrade', req, socket, Buffer.alloc(0));
@@ -562,7 +572,7 @@ describe('proxy error handling', () => {
     expect(socket.destroy).toHaveBeenCalledTimes(1);
   });
 
-  test('proxy.web error callback returns 502 Bad Gateway instead of hanging', async () => {
+  test('proxy.web error callback returns mapped HTTP error instead of hanging', async () => {
     clearConnectionCache();
     getJuiceShopInstanceForTeamname.mockResolvedValueOnce({ readyReplicas: 1 });
     __mockProxy.web.mockImplementationOnce((req, res, target, cb) => {
@@ -573,6 +583,6 @@ describe('proxy error handling', () => {
       .get('/rest/admin/application-version')
       .set('Cookie', ['balancer=t-team42'])
       .send()
-      .expect(502, { message: 'Bad Gateway' });
+      .expect(503, { message: 'Service Unavailable' });
   });
 });
