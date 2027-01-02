@@ -525,3 +525,125 @@ describe('connectionCache eviction and bounded lifecycle', () => {
     expect(deleteChallenge74SecretForTeam).toHaveBeenCalledWith('team-c74-secret');
   });
 });
+
+describe('proxy error handling', () => {
+  test.each([
+    ['ECONNREFUSED', 503, 'Service Unavailable'],
+    ['ENOTFOUND', 503, 'Service Unavailable'],
+    ['EHOSTUNREACH', 503, 'Service Unavailable'],
+    ['ETIMEDOUT', 504, 'Gateway Timeout'],
+    ['ESOCKETTIMEDOUT', 504, 'Gateway Timeout'],
+    ['ECONNRESET', 502, 'Bad Gateway'],
+    ['EPIPE', 502, 'Bad Gateway'],
+    ['UNKNOWN_ERR', 500, 'Internal Server Error'],
+  ])('proxy.on("error") maps %s to HTTP %i (%s)', (code, expectedStatus, expectedMessage) => {
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      end: jest.fn(),
+    };
+    const err = Object.assign(new Error(`proxy error ${code}`), { code });
+
+    __mockProxy.emit('error', err, { method: 'GET', path: '/api/challenges' }, res);
+
+    expect(res.status).toHaveBeenCalledWith(expectedStatus);
+    expect(res.json).toHaveBeenCalledWith({ message: expectedMessage });
+  });
+
+  test('proxy.on("error") destroys raw socket on WebSocket upgrade failure', () => {
+    const server = new EventEmitter();
+    attachUpgradeHandler(server);
+
+    const socket = { destroy: jest.fn() };
+    const req = {
+      method: 'GET',
+      url: '/websockets',
+      headers: { cookie: 'balancer=t-team42', upgrade: 'websocket' },
+    };
+
+    server.emit('upgrade', req, socket, Buffer.alloc(0));
+    expect(__mockProxy.ws).toHaveBeenCalledTimes(1);
+
+    const err = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+    __mockProxy.emit('error', err, req, socket);
+
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test('proxy.web error callback returns mapped HTTP error instead of hanging', async () => {
+    clearConnectionCache();
+    getJuiceShopInstanceForTeamname.mockResolvedValueOnce({ readyReplicas: 1 });
+    __mockProxy.web.mockImplementationOnce((req, res, target, cb) => {
+      cb(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+    });
+
+    await request(app)
+      .get('/rest/admin/application-version')
+      .set('Cookie', ['balancer=t-team42'])
+      .send()
+      .expect(503, { message: 'Service Unavailable' });
+  });
+
+  test('handleUpgradeRequest destroys socket and does not throw when proxy.ws throws synchronously', () => {
+    const server = new EventEmitter();
+    attachUpgradeHandler(server);
+    const socket = { destroy: jest.fn() };
+    const req = {
+      method: 'GET',
+      url: '/websockets',
+      headers: { cookie: 'balancer=t-team42', upgrade: 'websocket' },
+    };
+
+    __mockProxy.ws.mockImplementationOnce(() => {
+      throw new Error('synchronous ws upgrade failure');
+    });
+
+    expect(() => server.emit('upgrade', req, socket, Buffer.alloc(0))).not.toThrow();
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test('handleUpgradeRequest safely rejects malformed upgrade URLs', () => {
+    const server = new EventEmitter();
+    attachUpgradeHandler(server);
+    const socket = { destroy: jest.fn() };
+    const req = {
+      method: 'GET',
+      url: 'http://[::1',
+      headers: { cookie: 'balancer=t-team42', upgrade: 'websocket' },
+    };
+
+    expect(() => server.emit('upgrade', req, socket, Buffer.alloc(0))).not.toThrow();
+    expect(__mockProxy.ws).not.toHaveBeenCalled();
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test('proxy.on("error") safely logs AggregateError and ENOTFOUND errors without message', () => {
+    const { logger } = require('../logger');
+    const errorSpy = jest.spyOn(logger, 'error');
+    const debugSpy = jest.spyOn(logger, 'debug');
+
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      end: jest.fn(),
+    };
+
+    const aggregateErr = {
+      message: '',
+      errors: [new Error('IPv4 refused'), new Error('IPv6 refused')],
+    };
+    __mockProxy.emit('error', aggregateErr, { method: 'GET', path: '/api/test' }, res);
+    expect(errorSpy).toHaveBeenCalledWith('IPv4 refused; IPv6 refused');
+    expect(res.status).toHaveBeenCalledWith(500);
+
+    __mockProxy.emit('error', { code: 'ENOTFOUND' }, { method: 'GET', path: '/api/test' }, null);
+    expect(debugSpy).toHaveBeenCalledWith('ENOTFOUND');
+
+    errorSpy.mockRestore();
+    debugSpy.mockRestore();
+  });
+});
