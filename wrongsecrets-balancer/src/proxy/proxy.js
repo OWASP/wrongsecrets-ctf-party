@@ -81,17 +81,34 @@ function getProxyErrorResponse(error) {
   }
 }
 
+function formatProxyErrorDetail(error) {
+  if (!error) {
+    return 'Unknown proxy error';
+  }
+  if (typeof error === 'string') {
+    return error;
+  }
+  if (error.message) {
+    return error.message;
+  }
+  if (Array.isArray(error.errors) && error.errors.length > 0) {
+    return error.errors.map((entry) => entry?.message || entry?.code || String(entry)).join('; ');
+  }
+  return error.stack || error.code || String(error);
+}
+
 function logProxyError(error, req) {
   const isUpgrade = req?.headers?.upgrade?.toLowerCase() === 'websocket';
   const method = req?.method ? req.method.toUpperCase() : 'UNKNOWN';
   const requestPath = req?.path || req?.url || '/';
   const requestLabel = isUpgrade ? `WS ${method}` : method;
+  const errorDetail = formatProxyErrorDetail(error);
   logger.warn(`Proxy fail '${error?.code || 'UNKNOWN'}' for: ${requestLabel} ${requestPath}`);
 
   if (error?.code !== 'ENOTFOUND' && error?.code !== 'EHOSTUNREACH') {
-    logger.error(error?.message || error);
+    logger.error(errorDetail);
   } else {
-    logger.debug(error.message);
+    logger.debug(errorDetail);
   }
 }
 
@@ -264,7 +281,15 @@ function clearConnectionCache() {
 }
 
 function shouldProxyUpgradeToVirtualDesktop(requestUrl) {
-  const { pathname } = new URL(requestUrl, 'http://localhost');
+  let pathname;
+  try {
+    ({ pathname } = new URL(requestUrl, 'http://localhost'));
+  } catch (error) {
+    logger.warn(
+      `Malformed websocket upgrade URL '${requestUrl}': ${formatProxyErrorDetail(error)}`
+    );
+    return false;
+  }
   return (
     pathname === '/guaclite' ||
     pathname.startsWith('/guaclite/') ||
@@ -297,25 +322,32 @@ function redirectToBalancerWithMessage(res, message, teamname) {
 }
 
 function handleUpgradeRequest(req, socket, head) {
-  if (!requestLooksLikeDesktopUpgrade(req)) {
-    socket.destroy();
-    return;
+  try {
+    if (!requestLooksLikeDesktopUpgrade(req)) {
+      socket.destroy();
+      return;
+    }
+
+    cookieParser(get('cookieParser.secret'))(req, {}, () => {});
+    const upgradeTeamname = extractTeamName(req);
+
+    if (!isValidTeamname(upgradeTeamname)) {
+      logger.info(`Got malformed teamname during websocket upgrade: ${upgradeTeamname}`);
+      socket.destroy();
+      return;
+    }
+
+    logger.info(`Proxying websocket upgrade request for ${req.url} with team ${upgradeTeamname}`);
+    proxy.ws(req, socket, head, {
+      target: `ws://${upgradeTeamname}-virtualdesktop.${upgradeTeamname}.svc:8080`,
+      ws: true,
+    });
+  } catch (error) {
+    logProxyError(error, req);
+    if (typeof socket?.destroy === 'function') {
+      socket.destroy();
+    }
   }
-
-  cookieParser(get('cookieParser.secret'))(req, {}, () => {});
-  const upgradeTeamname = extractTeamName(req);
-
-  if (!isValidTeamname(upgradeTeamname)) {
-    logger.info(`Got malformed teamname during websocket upgrade: ${upgradeTeamname}`);
-    socket.destroy();
-    return;
-  }
-
-  logger.info(`Proxying websocket upgrade request for ${req.url} with team ${upgradeTeamname}`);
-  proxy.ws(req, socket, head, {
-    target: `ws://${upgradeTeamname}-virtualdesktop.${upgradeTeamname}.svc:8080`,
-    ws: true,
-  });
 }
 
 function attachUpgradeHandler(server) {
@@ -354,7 +386,7 @@ async function checkIfInstanceIsUp(req, res, next) {
   } catch (error) {
     evictConnectionCache(teamname);
     logger.warn(`Could not find instance for team: '${teamname}'`);
-    logger.warn(JSON.stringify(error));
+    logger.warn(formatProxyErrorDetail(error));
     return redirectToBalancerWithMessage(res, 'instance-not-found', teamname);
   }
 }
@@ -381,8 +413,7 @@ async function updateLastConnectTimestamp(req, res, next) {
     }
   } catch (error) {
     logger.warn(`Failed to update lastRequest timestamp for team '${teamname}'"`);
-    logger.warn(error.message);
-    logger.warn(JSON.stringify(error));
+    logger.warn(formatProxyErrorDetail(error));
   }
   next();
 }
